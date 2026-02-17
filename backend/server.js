@@ -1,101 +1,141 @@
 const express = require("express");
 const mysql = require("mysql2/promise");
 const cors = require("cors");
+
 const app = express();
 const PORT = 5000;
 
 app.use(cors());
 app.use(express.json());
 
-// ✅ Home route (fixes "Cannot GET /")
-app.get("/", (req, res) => {
-  res.send("PSSMS Backend is running");
-});
-
-// Database connection pool
 const pool = mysql.createPool({
   host: "localhost",
   user: "root",
   password: "",
-  database: "PSSMS"
+  database: "SmartPark",
 });
 
-// ---------------- USERS ----------------
-app.get("/users", async (req, res) => {
-  const [rows] = await pool.query("SELECT * FROM Users");
-  res.json(rows);
+// Home
+app.get("/", (req, res) => {
+  res.send("SmartPark Backend Running...");
 });
 
-app.post("/users", async (req, res) => {
-  const { Name, Email, PhoneNumber, Role } = req.body;
-  const [result] = await pool.query(
-    "INSERT INTO Users (Name, Email, PhoneNumber, Role) VALUES (?, ?, ?, ?)",
-    [Name, Email, PhoneNumber, Role || "driver"]
-  );
-  res.json({ UserID: result.insertId, Name, Email, PhoneNumber, Role });
+
+// ===================== ENTRY =====================
+app.post("/entry", async (req, res) => {
+  const { PlateNumber, DriverName, PhoneNumber, AmountPaid } = req.body;
+
+  try {
+    // 1️⃣ Find available slot
+    const [slots] = await pool.query(
+      "SELECT * FROM ParkingSlot WHERE SlotStatus='Available' LIMIT 1"
+    );
+
+    if (slots.length === 0) {
+      return res.status(400).json({ error: "No available slots" });
+    }
+
+    const slotNumber = slots[0].SlotNumber;
+
+    // 2️⃣ Insert Car
+    await pool.query(
+      "INSERT INTO Car (PlateNumber, DriverName, PhoneNumber) VALUES (?, ?, ?)",
+      [PlateNumber, DriverName, PhoneNumber]
+    );
+
+    // 3️⃣ Insert Parking Record
+    const [recordResult] = await pool.query(
+      "INSERT INTO ParkingRecord (PlateNumber, SlotNumber, EntryTime) VALUES (?, ?, NOW())",
+      [PlateNumber, slotNumber]
+    );
+
+    // 4️⃣ Insert Payment (Entry Payment)
+    await pool.query(
+      "INSERT INTO Payment (RecordID, AmountPaid, PaymentDate) VALUES (?, ?, NOW())",
+      [recordResult.insertId, AmountPaid]
+    );
+
+    // 5️⃣ Update Slot to Occupied
+    await pool.query(
+      "UPDATE ParkingSlot SET SlotStatus='Occupied' WHERE SlotNumber=?",
+      [slotNumber]
+    );
+
+    res.json({
+      message: "Car parked successfully",
+      SlotNumber: slotNumber,
+    });
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server Error" });
+  }
 });
 
-// ---------------- CARS ----------------
-app.get("/cars", async (req, res) => {
-  const [rows] = await pool.query("SELECT * FROM Car");
-  res.json(rows);
+
+// ===================== EXIT =====================
+app.put("/exit/:recordId", async (req, res) => {
+  const { recordId } = req.params;
+
+  try {
+    // Get record
+    const [records] = await pool.query(
+      "SELECT * FROM ParkingRecord WHERE RecordID=?",
+      [recordId]
+    );
+
+    if (records.length === 0) {
+      return res.status(404).json({ error: "Record not found" });
+    }
+
+    const record = records[0];
+
+    const exitTime = new Date();
+    const entryTime = new Date(record.EntryTime);
+
+    // Calculate duration in hours
+    const durationHours =
+      Math.ceil((exitTime - entryTime) / (1000 * 60 * 60));
+
+    const feePerHour = 1000;
+    const calculatedFee = durationHours * feePerHour;
+
+    // Update Parking Record
+    await pool.query(
+      "UPDATE ParkingRecord SET ExitTime=?, Duration=? WHERE RecordID=?",
+      [exitTime, durationHours, recordId]
+    );
+
+    // Free Slot
+    await pool.query(
+      "UPDATE ParkingSlot SET SlotStatus='Available' WHERE SlotNumber=?",
+      [record.SlotNumber]
+    );
+
+    res.json({
+      Duration: durationHours,
+      CalculatedFee: calculatedFee,
+    });
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Exit error" });
+  }
 });
 
-app.post("/cars", async (req, res) => {
-  const { PlateNumber, DriverName, PhoneNumber, UserID } = req.body;
-  await pool.query(
-    "INSERT INTO Car (PlateNumber, DriverName, PhoneNumber, UserID) VALUES (?, ?, ?, ?)",
-    [PlateNumber, DriverName, PhoneNumber, UserID]
-  );
-  res.json({ PlateNumber, DriverName, PhoneNumber, UserID });
-});
 
-// ---------------- PARKING SLOTS ----------------
-app.get("/slots", async (req, res) => {
-  const [rows] = await pool.query("SELECT * FROM ParkingSlot");
-  res.json(rows);
-});
-
-app.post("/slots", async (req, res) => {
-  const { SlotNumber, SlotStatus } = req.body;
-  await pool.query(
-    "INSERT INTO ParkingSlot (SlotNumber, SlotStatus) VALUES (?, ?)",
-    [SlotNumber, SlotStatus]
-  );
-  res.json({ SlotNumber, SlotStatus });
-});
-
-// ---------------- PARKING RECORDS ----------------
+// ===================== VIEW =====================
 app.get("/records", async (req, res) => {
   const [rows] = await pool.query("SELECT * FROM ParkingRecord");
   res.json(rows);
 });
 
-app.post("/records", async (req, res) => {
-  const { EntryTime, ExitTime, Duration, SlotNumber, PlateNumber } = req.body;
-  const [result] = await pool.query(
-    "INSERT INTO ParkingRecord (EntryTime, ExitTime, Duration, SlotNumber, PlateNumber) VALUES (?, ?, ?, ?, ?)",
-    [EntryTime, ExitTime, Duration, SlotNumber, PlateNumber]
-  );
-  res.json({ RecordID: result.insertId });
-});
-
-// ---------------- PAYMENTS ----------------
-app.get("/payments", async (req, res) => {
-  const [rows] = await pool.query("SELECT * FROM Payment");
+app.get("/slots", async (req, res) => {
+  const [rows] = await pool.query("SELECT * FROM ParkingSlot");
   res.json(rows);
 });
 
-app.post("/payments", async (req, res) => {
-  const { AmountPaid, PaymentDate, RecordID } = req.body;
-  const [result] = await pool.query(
-    "INSERT INTO Payment (AmountPaid, PaymentDate, RecordID) VALUES (?, ?, ?)",
-    [AmountPaid, PaymentDate, RecordID]
-  );
-  res.json({ PaymentID: result.insertId });
-});
 
-// ---------------- SERVER ----------------
 app.listen(PORT, () => {
-  console.log(`✅ PSSMS backend running at http://localhost:${PORT}`);
+  console.log(`✅ Server running at http://localhost:${PORT}`);
 });

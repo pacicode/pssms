@@ -1,35 +1,111 @@
-import { useState } from 'react'
-import reactLogo from './assets/react.svg'
-import viteLogo from '/vite.svg'
-import './App.css'
+import { useState, useEffect } from "react";
+import "./App.css";
+
+const API = "http://localhost:5000";
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [form, setForm] = useState({
+    PlateNumber: "",
+    DriverName: "",
+    PhoneNumber: "",
+    AmountPaid: "",
+  });
+
+  const [records, setRecords] = useState([]);
+  const [slots, setSlots] = useState([]);
+
+  const fetchData = async () => {
+    const r = await fetch(`${API}/records`);
+    const s = await fetch(`${API}/slots`);
+    setRecords(await r.json());
+    setSlots(await s.json());
+  };
+
+  useEffect(() => {
+    fetchData();
+  }, []);
+
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+  };
+
+  const handleEntry = async (e) => {
+    e.preventDefault();
+
+    await fetch(`${API}/entry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(form),
+    });
+
+    alert("Car Parked Successfully!");
+    fetchData();
+  };
+
+  const handleExit = async (id) => {
+    const res = await fetch(`${API}/exit/${id}`, { method: "PUT" });
+    const data = await res.json();
+    alert(`Duration: ${data.Duration} hrs\nFee: ${data.CalculatedFee} RWF`);
+    fetchData();
+  };
 
   return (
     <>
-      <div>
-        <a href="https://vite.dev" target="_blank">
-          <img src={viteLogo} className="logo" alt="Vite logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <h1>Vite + React</h1>
+      <h1>🚗 SmartPark System</h1>
+
       <div className="card">
-        <button onClick={() => setCount((count) => count + 1)}>
-          count is {count}
-        </button>
-        <p>
-          Edit <code>src/App.jsx</code> and save to test HMR
-        </p>
+        <h2>Car Entry</h2>
+        <form onSubmit={handleEntry}>
+          <input name="PlateNumber" placeholder="Plate Number" onChange={handleChange} required />
+          <input name="DriverName" placeholder="Driver Name" onChange={handleChange} required />
+          <input name="PhoneNumber" placeholder="Phone Number" onChange={handleChange} required />
+          <input name="AmountPaid" type="number" placeholder="Amount Paid" onChange={handleChange} required />
+          <button type="submit">Park Car</button>
+        </form>
       </div>
-      <p className="read-the-docs">
-        Click on the Vite and React logos to learn more
-      </p>
+
+      <div className="card">
+        <h2>Parking Records</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Plate</th>
+              <th>Slot</th>
+              <th>Entry</th>
+              <th>Exit</th>
+              <th>Duration</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {records.map((r) => (
+              <tr key={r.RecordID}>
+                <td>{r.PlateNumber}</td>
+                <td>{r.SlotNumber}</td>
+                <td>{new Date(r.EntryTime).toLocaleString()}</td>
+                <td>{r.ExitTime ? new Date(r.ExitTime).toLocaleString() : "Still Parked"}</td>
+                <td>{r.Duration || "-"}</td>
+                <td>
+                  {!r.ExitTime && (
+                    <button onClick={() => handleExit(r.RecordID)}>Exit</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="card">
+        <h2>Slot Status</h2>
+        {slots.map((s) => (
+          <p key={s.SlotNumber}>
+            Slot {s.SlotNumber} — {s.SlotStatus}
+          </p>
+        ))}
+      </div>
     </>
-  )
+  );
 }
 
-export default App
+export default App;
